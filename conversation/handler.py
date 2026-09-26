@@ -96,18 +96,18 @@ def respond(
                     break
 
     if consecutive_auto > 0:
-        if consecutive_auto == 1:
+        if consecutive_auto <= 2:
             conv_store.set_waiting(conversation_id, 86400)
             return {
                 "action": "wait",
                 "wait_seconds": 86400,
-                "rationale": "Detected auto-reply. Waiting 24h before retry."
+                "rationale": f"Detected auto-reply (streak={consecutive_auto}). Waiting 24h before retry."
             }
         else:
             conv_store.end(conversation_id)
             return {
                 "action": "end",
-                "rationale": "Same auto-reply twice in a row. Closing conversation."
+                "rationale": "Same auto-reply three times in a row. Closing conversation."
             }
 
     

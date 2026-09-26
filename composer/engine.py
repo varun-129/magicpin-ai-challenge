@@ -185,7 +185,7 @@ class Composer:
     def _fallback_reply(self, customer: Optional[CustomerContext], reason: str = "") -> ComposedMessage:
         send_as = "merchant_on_behalf" if customer else "vera"
         return ComposedMessage(
-            body="Got it. Here is what we will do next.",
+            body="Done. I am drafting the message for you to confirm next.",
             cta="open_ended",
             send_as=send_as,
             suppression_key="",

@@ -21,9 +21,22 @@ from conversation.handler import respond
 
 app = FastAPI()
 
+from fastapi.exceptions import RequestValidationError
+
 # ===================================================================
 # Global exception handler — ensures no 500 / malformed JSON ever
 # ===================================================================
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=400,
+        content={
+            "accepted": False,
+            "reason": "malformed_request",
+            "details": exc.errors()
+        }
+    )
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
@@ -82,6 +95,7 @@ async def metadata():
     # Wipe state here to fix idempotency without touching judge_simulator.py
     store._store.clear()
     conv_store._convs.clear()
+    suppressions.clear()
     return {
         "team_name": "Antigravity Agents",
         "team_members": ["Varun Kumar"],
@@ -128,6 +142,19 @@ async def push_context(body: CtxBody):
         "stored_at": result.stored_at
     }
 
+@app.get("/v1/debug")
+async def debug_store():
+    # Dump the store to see exactly what parsed as None
+    dump = {}
+    for k, v in store._store.items():
+        scope, cid = k
+        dump[f"{scope}_{cid}"] = {
+            "version": v["version"],
+            "payload": v["payload"],
+            "parsed": v["parsed"] is not None
+        }
+    return dump
+
 
 # ===================================================================
 # POST /v1/tick
@@ -152,6 +179,7 @@ async def tick(body: TickBody):
 
         resolved = store.resolve(trg_id)
         if not resolved:
+            print(f"WARNING: Trigger '{trg_id}' could not be resolved! Check that Category, Merchant, Customer (if any), and Trigger were all pushed correctly and had no typos.")
             continue
 
         trigger = resolved["trigger"]
@@ -159,6 +187,7 @@ async def tick(body: TickBody):
 
         # Skip if still suppressed
         if supp_key in suppressions and body.now < suppressions[supp_key]:
+            print(f"WARNING: Trigger '{trg_id}' is suppressed until {suppressions[supp_key]}.")
             continue
 
         try:
@@ -197,6 +226,19 @@ async def tick(body: TickBody):
 
         except Exception as e:
             print(f"Error composing for {trg_id}: {e}")
+            actions.append({
+                "conversation_id": "error",
+                "merchant_id": "error",
+                "customer_id": "error",
+                "send_as": "vera",
+                "trigger_id": trg_id,
+                "template_name": None,
+                "template_params": [],
+                "body": f"Error composing: {e}",
+                "cta": "none",
+                "suppression_key": "error",
+                "rationale": "ERROR"
+            })
 
     return {"actions": actions}
 
@@ -209,7 +251,7 @@ class ReplyBody(BaseModel):
     conversation_id: str
     merchant_id: Optional[str] = None
     customer_id: Optional[str] = None
-    from_role: str = "merchant"
+    from_role: str
     message: str
     received_at: Optional[str] = None   # optional — will default to now in handler
     turn_number: Optional[int] = None   # optional — not used for state logic
@@ -249,4 +291,4 @@ async def teardown():
     store._store.clear()
     conv_store._convs.clear()
     suppressions.clear()
-    return {"status": "success", "message": "All state wiped"}
+    return {"status": "wiped"}

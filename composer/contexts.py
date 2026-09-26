@@ -389,12 +389,18 @@ class ContextStore:
         key = (scope, context_id)
         current = self._store.get(key)
 
-        if current is not None and current["version"] >= version:
-            return StoreResult(
-                accepted=False,
-                reason="stale_version",
-                current_version=current["version"],
-            )
+        if current is not None:
+            if current["version"] == version:
+                # Idempotency: exact same version should succeed
+                ack_id = f"ack_{context_id}_v{version}_{uuid.uuid4().hex[:6]}"
+                stored_at = datetime.now(timezone.utc).isoformat() + "Z"
+                return StoreResult(accepted=True, ack_id=ack_id, stored_at=stored_at)
+            elif current["version"] > version:
+                return StoreResult(
+                    accepted=False,
+                    reason="stale_version",
+                    current_version=current["version"],
+                )
 
         # Parse to typed model for fast access; fall back to raw dict on error.
         parsed = self._parse(scope, payload)
@@ -414,7 +420,8 @@ class ContextStore:
                 return CustomerContext.model_validate(payload)
             elif scope == "trigger":
                 return TriggerContext.model_validate(payload)
-        except Exception:
+        except Exception as e:
+            print(f"WARNING: Validation failed for {scope} payload! It will be stored as raw dict but cannot be resolved. Error: {e}")
             return None  # fall back to raw dict; don't crash the server
 
     # ------------------------------------------------------------------
