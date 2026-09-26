@@ -1,17 +1,34 @@
-from composer.contexts import TriggerContext
-payload_trg = {
-    "id": "trg_001_research_digest_dentists",
-    "scope": "merchant",
-    "kind": "research_digest",
-    "source": "external",
+import json
+from pydantic import ValidationError
+from composer.contexts import MerchantContext
+
+data = {
     "merchant_id": "m_001_drmeera_dentist_delhi",
-    "customer_id": None,
-    "payload": {"category": "dentists", "top_item_id": "d_2026W17_jida_fluoride"},
-    "urgency": 2,
-    "suppression_key": "research:dentists:2026-W17",
-    "expires_at": "2026-12-03T00:00:00Z"
+    "category_slug": "dentists",
+    "identity": {
+      "name": "Dr. Meera's Dental Clinic",
+      "city": "Delhi",
+      "place_id": "ChIJ_LAJPATNAGAR_DENTIST_001",
+      "owner_first_name": "Meera",
+      "languages": ["en"]
+    },
+    "performance": {
+      "window_days": 30,
+      "views": 3100,
+      "calls": 25,
+      "directions": 45,
+      "ctr": 0.035,
+      "delta_7d": {
+        "views_pct": 0.28,
+        "calls_pct": -0.05,
+        "ctr_pct": 0.02
+      }
+    }
 }
+
 try:
-    print(TriggerContext.model_validate(payload_trg))
-except Exception as e:
+    MerchantContext(**data)
+    print("VALID!")
+except ValidationError as e:
+    print("INVALID!")
     print(e)
