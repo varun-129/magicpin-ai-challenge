@@ -5,6 +5,7 @@ FastAPI application for the magicpin Vera Composer.
 Exposes the 5 endpoints required by the judge harness.
 """
 
+import asyncio
 import time
 import traceback
 import uuid
@@ -92,10 +93,6 @@ async def healthz():
 
 @app.get("/v1/metadata")
 async def metadata():
-    # Wipe state here to fix idempotency without touching judge_simulator.py
-    store._store.clear()
-    conv_store._convs.clear()
-    suppressions.clear()
     return {
         "team_name": "Antigravity Agents",
         "team_members": ["Varun Kumar"],
@@ -167,14 +164,12 @@ class TickBody(BaseModel):
 
 @app.post("/v1/tick")
 async def tick(body: TickBody):
-    actions = []
     tick_start = time.time()
+    candidates = []
+    seen_suppression_keys: set[str] = set()
 
     for trg_id in body.available_triggers:
-        # Hard budget: max 20 actions, max 25s elapsed (leaves 5s buffer before 30s timeout)
-        if len(actions) >= 20:
-            break
-        if time.time() - tick_start > 25:
+        if len(candidates) >= 20:
             break
 
         resolved = store.resolve(trg_id)
@@ -185,47 +180,47 @@ async def tick(body: TickBody):
         trigger = resolved["trigger"]
         supp_key = trigger.suppression_key
 
-        # Skip if still suppressed
-        if supp_key in suppressions and body.now < suppressions[supp_key]:
-            print(f"WARNING: Trigger '{trg_id}' is suppressed until {suppressions[supp_key]}.")
+        # Skip if already suppressed or duplicated within this tick
+        if supp_key in seen_suppression_keys or (supp_key in suppressions and body.now < suppressions[supp_key]):
+            print(f"WARNING: Trigger '{trg_id}' is suppressed until {suppressions.get(supp_key, 'this tick')}.")
             continue
 
-        try:
-            msg = composer.compose(
-                category=resolved["category"],
-                merchant=resolved["merchant"],
-                trigger=trigger,
-                customer=resolved["customer"]
-            )
+        seen_suppression_keys.add(supp_key)
+        candidates.append((trg_id, resolved, trigger))
 
-            conv_id = f"conv_{trigger.merchant_id}_{trigger.kind}_{uuid.uuid4().hex[:4]}"
+    if not candidates:
+        return {"actions": []}
 
-            conv_store.record_vera_send(
-                conversation_id=conv_id,
-                merchant_id=trigger.merchant_id,
-                customer_id=trigger.customer_id,
-                body=msg.body
-            )
+    sem = asyncio.Semaphore(10)
 
-            actions.append({
-                "conversation_id": conv_id,
-                "merchant_id": trigger.merchant_id,
-                "customer_id": trigger.customer_id,
-                "send_as": msg.send_as,
-                "trigger_id": trg_id,
-                "template_name": msg.template_name,
-                "template_params": msg.template_params,
-                "body": msg.body,
-                "cta": msg.cta,
-                "suppression_key": msg.suppression_key,
-                "rationale": msg.rationale,
-            })
+    async def _compose_one(trg_id: str, resolved: dict[str, Any], trigger: Any):
+        async with sem:
+            try:
+                msg = await asyncio.to_thread(
+                    composer.compose,
+                    category=resolved["category"],
+                    merchant=resolved["merchant"],
+                    trigger=trigger,
+                    customer=resolved["customer"],
+                )
+                return trg_id, trigger, msg, None
+            except Exception as e:
+                return trg_id, trigger, None, e
 
-            # Apply suppression
-            suppressions[msg.suppression_key] = trigger.expires_at
+    tasks = [asyncio.create_task(_compose_one(tid, res, trg)) for tid, res, trg in candidates]
+    remaining_budget = max(1.0, 25.0 - (time.time() - tick_start))
+    done, pending = await asyncio.wait(tasks, timeout=remaining_budget)
 
-        except Exception as e:
-            print(f"Error composing for {trg_id}: {e}")
+    for task in pending:
+        task.cancel()
+
+    actions = []
+    for task in tasks:
+        if task not in done or task.cancelled():
+            continue
+        trg_id, trigger, msg, err = task.result()
+        if err is not None:
+            print(f"Error composing for {trg_id}: {err}")
             actions.append({
                 "conversation_id": "error",
                 "merchant_id": "error",
@@ -234,11 +229,34 @@ async def tick(body: TickBody):
                 "trigger_id": trg_id,
                 "template_name": None,
                 "template_params": [],
-                "body": f"Error composing: {e}",
+                "body": f"Error composing: {err}",
                 "cta": "none",
                 "suppression_key": "error",
                 "rationale": "ERROR"
             })
+            continue
+
+        conv_id = f"conv_{trigger.merchant_id}_{trigger.kind}_{uuid.uuid4().hex[:4]}"
+        conv_store.record_vera_send(
+            conversation_id=conv_id,
+            merchant_id=trigger.merchant_id,
+            customer_id=trigger.customer_id,
+            body=msg.body
+        )
+        actions.append({
+            "conversation_id": conv_id,
+            "merchant_id": trigger.merchant_id,
+            "customer_id": trigger.customer_id,
+            "send_as": msg.send_as,
+            "trigger_id": trg_id,
+            "template_name": msg.template_name,
+            "template_params": msg.template_params,
+            "body": msg.body,
+            "cta": msg.cta,
+            "suppression_key": msg.suppression_key,
+            "rationale": msg.rationale,
+        })
+        suppressions[msg.suppression_key] = trigger.expires_at
 
     return {"actions": actions}
 
@@ -269,7 +287,8 @@ async def reply(body: ReplyBody):
         customer_id=body.customer_id
     )
 
-    return respond(
+    return await asyncio.to_thread(
+        respond,
         conversation_id=body.conversation_id,
         merchant_id=body.merchant_id,
         customer_id=body.customer_id,

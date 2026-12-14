@@ -262,15 +262,18 @@ class TestContextStoreVersioning:
         assert result.stored_at is not None
         assert result.reason is None
 
-    def test_same_version_rejected(self):
-        """Re-posting the same version is a no-op (idempotency rule)."""
+    def test_same_version_idempotent(self):
+        """Re-posting the same version is an idempotent no-op (accepted=True without overwriting)."""
         store = ContextStore()
         payload = load_json(EXPANDED / "categories" / "dentists.json")
         store.store("category", "dentists", 1, payload)
-        result = store.store("category", "dentists", 1, payload)
-        assert result.accepted is False
-        assert result.reason == "stale_version"
-        assert result.current_version == 1
+        modified = dict(payload, display_name="Should Not Overwrite")
+        result = store.store("category", "dentists", 1, modified)
+        assert result.accepted is True
+        assert result.ack_id is not None
+        assert result.stored_at is not None
+        assert result.reason is None
+        assert store.get_category("dentists").display_name == payload["display_name"]
 
     def test_lower_version_rejected(self):
         store = ContextStore()

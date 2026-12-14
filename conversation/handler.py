@@ -9,6 +9,7 @@ and normal engaged follow-ups via the Composer.
 from typing import Any, Optional
 import difflib
 import logging
+import re
 
 from composer.contexts import ContextStore, ConversationStore, ConversationTurnRecord
 from composer.engine import Composer
@@ -34,21 +35,18 @@ CANNED_AUTO_REPLIES = [
     "away right now", "out of office", "automated message"
 ]
 
-def _is_hostile(message: str) -> bool:
+def _matches_any(message: str, keywords: list[str]) -> bool:
+    """Match keywords on word boundaries so substrings like 'ok' in 'book' don't false-trigger."""
     msg_lower = message.lower()
-    for kw in HOSTILE_KEYWORDS:
-        if kw in msg_lower:
-            return True
-    return False
+    return any(re.search(rf"\b{re.escape(kw)}\b", msg_lower) for kw in keywords)
+
+
+def _is_hostile(message: str) -> bool:
+    return _matches_any(message, HOSTILE_KEYWORDS)
 
 
 def _is_intent_transition(message: str) -> bool:
-    msg_lower = message.lower()
-    for kw in INTENT_KEYWORDS:
-        if kw in msg_lower:
-            # Simple heuristic, could be improved with an LLM call if needed
-            return True
-    return False
+    return _matches_any(message, INTENT_KEYWORDS)
 
 
 def respond(
